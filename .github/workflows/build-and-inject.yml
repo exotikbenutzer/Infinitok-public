@@ -276,9 +276,12 @@ jobs:
       - name: Sign IPA with Two Certificates (zsign)
         if: ${{ inputs.ipa_url != '' }}
         env:
-          P12_BASE64_1: ${{ secrets.P12_BASE64 }} P12_PASSWORD_1:${{ secrets.P12_PASSWORD }}
-          PROVISION_BASE64_1: ${{ secrets.PROVISION_BASE64 }} P12_BASE64_2:${{ secrets.P12_BASE64_2 }}
-          P12_PASSWORD_2: ${{ secrets.P12_PASSWORD_2 }} PROVISION_BASE64_2:${{ secrets.PROVISION_BASE64_2 }}
+          P12_BASE64_1: ${{ secrets.P12_BASE64 }}
+          P12_PASSWORD_1: ${{ secrets.P12_PASSWORD }}
+          PROVISION_BASE64_1: ${{ secrets.PROVISION_BASE64 }}
+          P12_BASE64_2: ${{ secrets.P12_BASE64_2 }}
+          P12_PASSWORD_2: ${{ secrets.P12_PASSWORD_2 }}
+          PROVISION_BASE64_2: ${{ secrets.PROVISION_BASE64_2 }}
           IPA_FILES: ${{ env.IPA_FILES }}
         run: |
           set -euo pipefail
@@ -305,7 +308,7 @@ jobs:
             TARGET_IPA="$(find . -maxdepth 2 -name 'Infinitok*.ipa' -type f -size +1M -print0 2>/dev/null | xargs -0 ls -t 2>/dev/null | head -n 1 || true)"
           fi
 
-          if [ -z "$TARGET_IPA" ] \vert{}\vert{} [ ! -s "$TARGET_IPA" ]; then
+          if [ -z "$TARGET_IPA" ] || [ ! -s "$TARGET_IPA" ]; then
             echo "::error::Imzalanacak gecerli bir .ipa dosyasi bulunamadi!"
             ls -la *.ipa 2>/dev/null || true
             exit 1
@@ -316,12 +319,19 @@ jobs:
 
           if ! command -v zsign >/dev/null 2>&1; then
             sudo apt-get update -qq
-            sudo apt-get install -y -qq build-essential g++ cmake libssl-dev libminizip-dev zlib1g-dev git
+            sudo apt-get install -y -qq build-essential g++ libssl-dev zlib1g-dev libminizip-dev git
             rm -rf zsign_src
             git clone --quiet --depth 1 https://github.com/zhlynn/zsign.git zsign_src
-            mkdir -p zsign_src/build
-            (cd zsign_src/build && cmake .. && make -j"$(nproc)")
-            sudo cp zsign_src/build/zsign /usr/local/bin/zsign
+            (
+              cd zsign_src
+              if [ -f INSTALL.sh ]; then
+                chmod +x INSTALL.sh && ./INSTALL.sh
+              fi
+              if [ ! -f zsign ]; then
+                g++ *.cpp common/*.cpp -lcrypto -lssl -lz -O3 -o zsign
+              fi
+            )
+            sudo cp zsign_src/zsign /usr/local/bin/zsign
             sudo chmod +x /usr/local/bin/zsign
             rm -rf zsign_src
           fi
