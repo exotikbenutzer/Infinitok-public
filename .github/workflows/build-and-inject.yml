@@ -271,15 +271,14 @@ jobs:
           echo "IPA_FILES=${IPA_FILES}" >> "$GITHUB_ENV"
           echo "Final IPA(s): ${IPA_FILES}"
           
+      
+      
       - name: Sign IPA with Two Certificates (zsign)
         if: ${{ inputs.ipa_url != '' }}
         env:
-          P12_BASE64_1: ${{ secrets.P12_BASE64 }}
-          P12_PASSWORD_1: ${{ secrets.P12_PASSWORD }}
-          PROVISION_BASE64_1: ${{ secrets.PROVISION_BASE64 }}
-          P12_BASE64_2: ${{ secrets.P12_BASE64_2 }}
-          P12_PASSWORD_2: ${{ secrets.P12_PASSWORD_2 }}
-          PROVISION_BASE64_2: ${{ secrets.PROVISION_BASE64_2 }}
+          P12_BASE64_1: ${{ secrets.P12_BASE64 }} P12_PASSWORD_1:${{ secrets.P12_PASSWORD }}
+          PROVISION_BASE64_1: ${{ secrets.PROVISION_BASE64 }} P12_BASE64_2:${{ secrets.P12_BASE64_2 }}
+          P12_PASSWORD_2: ${{ secrets.P12_PASSWORD_2 }} PROVISION_BASE64_2:${{ secrets.PROVISION_BASE64_2 }}
           IPA_FILES: ${{ env.IPA_FILES }}
         run: |
           set -euo pipefail
@@ -306,7 +305,7 @@ jobs:
             TARGET_IPA="$(find . -maxdepth 2 -name 'Infinitok*.ipa' -type f -size +1M -print0 2>/dev/null | xargs -0 ls -t 2>/dev/null | head -n 1 || true)"
           fi
 
-          if [ -z "$TARGET_IPA" ] || [ ! -s "$TARGET_IPA" ]; then
+          if [ -z "$TARGET_IPA" ] \vert{}\vert{} [ ! -s "$TARGET_IPA" ]; then
             echo "::error::Imzalanacak gecerli bir .ipa dosyasi bulunamadi!"
             ls -la *.ipa 2>/dev/null || true
             exit 1
@@ -316,20 +315,14 @@ jobs:
           echo "Imzalanacak kaynak IPA: $TARGET_IPA"
 
           if ! command -v zsign >/dev/null 2>&1; then
-            if command -v brew >/dev/null 2>&1; then
-              brew install --quiet zsign || true
-            fi
-          fi
-
-          if ! command -v zsign >/dev/null 2>&1; then
             sudo apt-get update -qq
-            sudo apt-get install -y -qq build-essential cmake libminizip-dev libcommoncrypto-dev openssl libssl-dev git || sudo apt-get install -y -qq build-essential cmake zlib1g-dev libssl-dev git
+            sudo apt-get install -y -qq build-essential g++ cmake libssl-dev libminizip-dev zlib1g-dev git
             rm -rf zsign_src
             git clone --quiet --depth 1 https://github.com/zhlynn/zsign.git zsign_src
             mkdir -p zsign_src/build
             (cd zsign_src/build && cmake .. && make -j"$(nproc)")
             sudo cp zsign_src/build/zsign /usr/local/bin/zsign
-            chmod +x /usr/local/bin/zsign
+            sudo chmod +x /usr/local/bin/zsign
             rm -rf zsign_src
           fi
 
@@ -347,7 +340,6 @@ jobs:
           printf '%s' "$PROVISION_BASE64_1" | tr -d '[:space:]' | base64 --decode > prof1.mobileprovision
           test -s cert1.p12
           test -s prof1.mobileprovision
-          unzip -tq prof1.mobileprovision >/dev/null 2>&1 || grep -q "Apple Inc." prof1.mobileprovision || true
 
           zsign \
             -k cert1.p12 \
@@ -379,8 +371,6 @@ jobs:
 
           echo "TARGET_IPA_USED=$TARGET_IPA" >> "$GITHUB_ENV"
 
-      
-      
       - name: Publish Dual OTA Assets and Create Draft Release
         if: ${{ inputs.ipa_url != '' }}
         env:
