@@ -319,19 +319,40 @@ jobs:
 
           if ! command -v zsign >/dev/null 2>&1; then
             sudo apt-get update -qq
-            sudo apt-get install -y -qq build-essential g++ libssl-dev zlib1g-dev libminizip-dev git
+            sudo apt-get install -y -qq build-essential g++ cmake libssl-dev zlib1g-dev libminizip-dev git
             rm -rf zsign_src
             git clone --quiet --depth 1 https://github.com/zhlynn/zsign.git zsign_src
             (
               cd zsign_src
-              if [ -f INSTALL.sh ]; then
-                chmod +x INSTALL.sh && ./INSTALL.sh
+              find . -maxdepth 3 -iname "cmakelists.txt" -o -iname "install.sh" -o -name "*.cpp" | head -n 50 || true
+
+              CMAKE_FILE="$(find . -maxdepth 3 -name "CMakeLists.txt" | head -n 1 || true)"
+              if [ -n "$CMAKE_FILE" ]; then
+                CMAKE_DIR="$(dirname "$CMAKE_FILE")"
+                mkdir -p build_tmp
+                (cd build_tmp && cmake "../$CMAKE_DIR" && make -j"$(nproc)")
+                FOUND_BIN="$(find build_tmp -type f -name "zsign" -executable | head -n 1 || true)"
+                [ -n "$FOUND_BIN" ] && cp "$FOUND_BIN" zsign_bin
               fi
-              if [ ! -f zsign ]; then
-                g++ *.cpp common/*.cpp -lcrypto -lssl -lz -O3 -o zsign
+
+              if [ ! -f zsign_bin ] && [ -f INSTALL.sh ]; then
+                chmod +x INSTALL.sh
+                ./INSTALL.sh || true
+                FOUND_BIN="$(find . -maxdepth 3 -type f -name "zsign" -executable | head -n 1 || true)"
+                [ -n "$FOUND_BIN" ] && cp "$FOUND_BIN" zsign_bin
+              fi
+
+              if [ ! -f zsign_bin ]; then
+                mapfile -t CPP_FILES < <(find . -name "*.cpp" | sort)
+                if [ "${#CPP_FILES[@]}" -eq 0 ]; then
+                  echo "::error::zsign kaynak deposunda .cpp dosyasi bulunamadi!"
+                  exit 1
+                fi
+                g++ "${CPP_FILES[@]}" -I. -lcrypto -lssl -lz -pthread -O3 -o zsign_bin
               fi
             )
-            sudo cp zsign_src/zsign /usr/local/bin/zsign
+            test -s zsign_src/zsign_bin
+            sudo cp zsign_src/zsign_bin /usr/local/bin/zsign
             sudo chmod +x /usr/local/bin/zsign
             rm -rf zsign_src
           fi
