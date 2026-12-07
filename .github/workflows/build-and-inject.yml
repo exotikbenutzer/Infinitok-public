@@ -7,28 +7,6 @@ on:
         description: "Direct download link to a decrypted TikTok ipa (leave empty to only build the .deb)"
         required: false
         default: ""
-      ipa_upload_host:
-        description: "Where to upload the ipa"
-        type: choice
-        options:
-          - filebin
-          - pixeldrain
-          - artifacts
-          - all
-          - none
-        required: false
-        default: filebin
-      deb_upload_host:
-        description: "Where to upload the deb packages"
-        type: choice
-        options:
-          - filebin
-          - pixeldrain
-          - artifacts
-          - all
-          - none
-        required: false
-        default: filebin
       deb_scheme:
         description: "Which .deb to build (the rootful one is the one injected into the ipa)"
         type: choice
