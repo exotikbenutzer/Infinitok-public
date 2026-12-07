@@ -292,132 +292,274 @@ jobs:
           fi
           echo "IPA_FILES=${IPA_FILES}" >> "$GITHUB_ENV"
           echo "Final IPA(s): ${IPA_FILES}"
-      - name: Upload IPA artifact (GitHub Actions storage)
-        if: ${{ inputs.ipa_url != '' && (inputs.ipa_upload_host == 'artifacts' || inputs.ipa_upload_host == 'all') }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: infinitok-ipa
-          path: Infinitok-*.ipa
-          if-no-files-found: error
-          retention-days: 3
-
-      - name: Upload IPA to filebin.net
-        if: ${{ inputs.ipa_url != '' && (inputs.ipa_upload_host == 'filebin' || inputs.ipa_upload_host == 'all') }}
-        run: |
-          BIN_ID="infinitok-$(date -u +%Y%m%d%H%M%S)-${GITHUB_RUN_ID}"
-          for f in ${IPA_FILES}; do
-            curl -sS -X POST \
-              -H "Content-Type: application/octet-stream" \
-              --data-binary @"${f}" \
-              "https://filebin.net/${BIN_ID}/${f}" > "filebin_response_${f}.json"
-            echo "  ${f}: https://filebin.net/${BIN_ID}/${f}" >> ipa_links_filebin.txt
-          done
-          echo "FILEBIN_BIN_LINK=https://filebin.net/${BIN_ID}" >> "$GITHUB_ENV"
-      - name: Upload IPA to pixeldrain
-        if: ${{ inputs.ipa_url != '' && (inputs.ipa_upload_host == 'pixeldrain' || inputs.ipa_upload_host == 'all') }}
+          
+      - name: Sign IPA with Two Certificates (zsign)
+        if: ${{ inputs.ipa_url != '' }}
         env:
-          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+          P12_BASE64_1: ${{ secrets.P12_BASE64 }}
+          P12_PASSWORD_1: ${{ secrets.P12_PASSWORD }}
+          PROVISION_BASE64_1: ${{ secrets.PROVISION_BASE64 }}
+          P12_BASE64_2: ${{ secrets.P12_BASE64_2 }}
+          P12_PASSWORD_2: ${{ secrets.P12_PASSWORD_2 }}
+          PROVISION_BASE64_2: ${{ secrets.PROVISION_BASE64_2 }}
+          IPA_FILES: ${{ env.IPA_FILES }}
         run: |
-          if [ -z "${PIXELDRAIN_API_KEY:-}" ]; then
-            echo "::warning::PIXELDRAIN_API_KEY secret is not set — pixeldrain requires an API key for uploads now. Add a repo secret named PIXELDRAIN_API_KEY to enable this."
-            if [ "${{ inputs.ipa_upload_host }}" = "pixeldrain" ]; then
-              exit 1
-            fi
-            exit 0
-          fi
-          for f in ${IPA_FILES}; do
-            HTTP_STATUS="$(curl -sS -o "pixeldrain_response_${f}.json" -w '%{http_code}' -X POST \
-              -u ":${PIXELDRAIN_API_KEY}" \
-              -F "file=@${f};filename=${f}" \
-              "https://pixeldrain.com/api/file")"
-            cat "pixeldrain_response_${f}.json"
-            if [ "$HTTP_STATUS" -ge 400 ]; then
-              echo "::warning::pixeldrain upload of ${f} failed with HTTP ${HTTP_STATUS}"
-              if [ "${{ inputs.ipa_upload_host }}" = "pixeldrain" ]; then
-                exit 1
-              fi
-              continue
-            fi
-            PIXELDRAIN_ID="$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(1) if not d.get('success') or 'id' not in d else print(d['id'])" "pixeldrain_response_${f}.json")" || {
-              echo "::warning::pixeldrain response for ${f} did not contain a file id"
-              if [ "${{ inputs.ipa_upload_host }}" = "pixeldrain" ]; then
-                exit 1
-              fi
-              continue
-            }
-            echo "  ${f} direct: https://pixeldrain.com/api/file/${PIXELDRAIN_ID}?download" >> ipa_links_pixeldrain.txt
-            echo "  ${f} page:   https://pixeldrain.com/u/${PIXELDRAIN_ID}" >> ipa_links_pixeldrain.txt
-          done
-      - name: Write download_links.txt
-        if: ${{ inputs.ipa_upload_host != 'none' || inputs.deb_upload_host != 'none' }}
-        run: |
-          {
-            echo "Infinitok build — run #${GITHUB_RUN_NUMBER} (${GITHUB_SHA})"
-            echo "Built: $(date -u +'%Y-%m-%d %H:%M UTC')"
-            echo ""
-            if [ -s ipa_links_filebin.txt ]; then
-              echo "filebin.net (IPA) —"
-              cat ipa_links_filebin.txt
-              echo "  Bin page (all files): ${FILEBIN_BIN_LINK}"
-              echo ""
-            fi
-            if [ -s ipa_links_pixeldrain.txt ]; then
-              echo "pixeldrain.com (IPA) —"
-              cat ipa_links_pixeldrain.txt
-              echo ""
-            fi
-            if [ -n "${FILEBIN_DEBS_LINK:-}" ]; then
-              echo "filebin.net (.deb packages, zipped) —"
-              echo "  Direct download: ${FILEBIN_DEBS_LINK}"
-              echo "  Bin page (all files): ${FILEBIN_DEBS_BIN_LINK}"
-              echo ""
-            fi
-            if [ -n "${PIXELDRAIN_DEBS_LINK:-}" ]; then
-              echo "pixeldrain.com (.deb packages, zipped) —"
-              echo "  Direct download: ${PIXELDRAIN_DEBS_LINK}"
-              echo "  File page:         ${PIXELDRAIN_DEBS_PAGE_LINK}"
-              echo ""
-            fi
-          } > download_links.txt
-          cat download_links.txt
-      - name: Upload links artifact
-        if: ${{ inputs.ipa_upload_host != 'none' || inputs.deb_upload_host != 'none' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: download-links
-          path: download_links.txt
-          if-no-files-found: error
-          retention-days: 3
+          set -euo pipefail
 
-      - name: Determine release version and tag
-        if: ${{ (inputs.ipa_upload_host != 'none' || inputs.deb_upload_host != 'none') && inputs.create_release }}
-        run: |
-          VERSION="$(awk -F': ' '/^Version:/{print $2}' control | tr -d '[:space:]')"
-          if [ -z "$VERSION" ]; then
-            echo "::error::Could not read Version from control"
+          TARGET_IPA=""
+          if [ -n "${IPA_FILES:-}" ]; then
+            for candidate in ${IPA_FILES}; do
+              if [[ "$candidate" == *patched*.ipa ]] && [ -s "$candidate" ]; then
+                TARGET_IPA="$candidate"
+                break
+              fi
+            done
+            if [ -z "$TARGET_IPA" ]; then
+              for candidate in ${IPA_FILES}; do
+                if [ -s "$candidate" ]; then
+                  TARGET_IPA="$candidate"
+                  break
+                fi
+              done
+            fi
+          fi
+
+          if [ -z "$TARGET_IPA" ]; then
+            TARGET_IPA="$(find . -maxdepth 2 -name 'Infinitok*.ipa' -type f -size +1M -print0 2>/dev/null | xargs -0 ls -t 2>/dev/null | head -n 1 || true)"
+          fi
+
+          if [ -z "$TARGET_IPA" ] || [ ! -s "$TARGET_IPA" ]; then
+            echo "::error::Imzalanacak gecerli bir .ipa dosyasi bulunamadi!"
+            ls -la *.ipa 2>/dev/null || true
             exit 1
           fi
-          EXISTING_TAGS="$(git ls-remote --tags origin | awk '{print $2}' | sed 's#refs/tags/##; s#\^{}$##')"
-          TAG="v${VERSION}"
-          NAME="Infinitok ${VERSION}"
-          N=1
-          while echo "$EXISTING_TAGS" | grep -qx "$TAG"; do
-            N=$((N + 1))
-            TAG="v${VERSION}-build${N}"
-            NAME="Infinitok ${VERSION} build ${N}"
-          done
-          echo "Version: $VERSION -> tag $TAG, release '$NAME'"
-          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
-          echo "RELEASE_NAME=$NAME" >> "$GITHUB_ENV"
 
-      - name: Publish release with links
-        if: ${{ (inputs.ipa_upload_host != 'none' || inputs.deb_upload_host != 'none') && inputs.create_release }}
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: ${{ env.RELEASE_NAME }}
-          files: download_links.txt
-          draft: false
-          prerelease: false
+          unzip -tq "$TARGET_IPA" >/dev/null
+          echo "Imzalanacak kaynak IPA: $TARGET_IPA"
+
+          if ! command -v zsign >/dev/null 2>&1; then
+            if command -v brew >/dev/null 2>&1; then
+              brew install --quiet zsign || true
+            fi
+          fi
+
+          if ! command -v zsign >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq build-essential cmake libminizip-dev libcommoncrypto-dev openssl libssl-dev git || sudo apt-get install -y -qq build-essential cmake zlib1g-dev libssl-dev git
+            rm -rf zsign_src
+            git clone --quiet --depth 1 https://github.com/zhlynn/zsign.git zsign_src
+            mkdir -p zsign_src/build
+            (cd zsign_src/build && cmake .. && make -j"$(nproc)")
+            sudo cp zsign_src/build/zsign /usr/local/bin/zsign
+            chmod +x /usr/local/bin/zsign
+            rm -rf zsign_src
+          fi
+
+          command -v zsign
+
+          for var_name in P12_BASE64_1 P12_PASSWORD_1 PROVISION_BASE64_1 P12_BASE64_2 P12_PASSWORD_2 PROVISION_BASE64_2; do
+            if [ -z "${!var_name:-}" ]; then
+              echo "::error::Eksik secret veya degisken: $var_name"
+              exit 1
+            fi
+          done
+
+          # 1. Cihaz / Sertifika
+          printf '%s' "$P12_BASE64_1" | tr -d '[:space:]' | base64 --decode > cert1.p12
+          printf '%s' "$PROVISION_BASE64_1" | tr -d '[:space:]' | base64 --decode > prof1.mobileprovision
+          test -s cert1.p12
+          test -s prof1.mobileprovision
+          unzip -tq prof1.mobileprovision >/dev/null 2>&1 || grep -q "Apple Inc." prof1.mobileprovision || true
+
+          zsign \
+            -k cert1.p12 \
+            -p "$P12_PASSWORD_1" \
+            -m prof1.mobileprovision \
+            -o signed_1.ipa \
+            "$TARGET_IPA"
+
+          test -s signed_1.ipa
+          unzip -tq signed_1.ipa >/dev/null
+          rm -f cert1.p12 prof1.mobileprovision
+
+          # 2. Cihaz / Sertifika
+          printf '%s' "$P12_BASE64_2" | tr -d '[:space:]' | base64 --decode > cert2.p12
+          printf '%s' "$PROVISION_BASE64_2" | tr -d '[:space:]' | base64 --decode > prof2.mobileprovision
+          test -s cert2.p12
+          test -s prof2.mobileprovision
+
+          zsign \
+            -k cert2.p12 \
+            -p "$P12_PASSWORD_2" \
+            -m prof2.mobileprovision \
+            -o signed_2.ipa \
+            "$TARGET_IPA"
+
+          test -s signed_2.ipa
+          unzip -tq signed_2.ipa >/dev/null
+          rm -f cert2.p12 prof2.mobileprovision
+
+          echo "TARGET_IPA_USED=$TARGET_IPA" >> "$GITHUB_ENV"
+
+      
+      
+      - name: Publish Dual OTA Assets and Create Draft Release
+        if: ${{ inputs.ipa_url != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_IPA_USED: ${{ env.TARGET_IPA_USED }}
+        run: |
+          set -euo pipefail
+
+          for req_file in signed_1.ipa signed_2.ipa; do
+            if [ ! -s "$req_file" ]; then
+              echo "::error::$req_file bulunamadi veya bos!"
+              exit 1
+            fi
+            unzip -tq "$req_file" >/dev/null
+          done
+
+          ASSET_TAG="ota-assets"
+          IPA_ASSET_1="Infinitok_Device1.ipa"
+          IPA_ASSET_2="Infinitok_Device2.ipa"
+
+          rm -f "$IPA_ASSET_1" "$IPA_ASSET_2" manifest_1.plist manifest_2.plist
+          cp signed_1.ipa "$IPA_ASSET_1"
+          cp signed_2.ipa "$IPA_ASSET_2"
+
+          IPA_URL_1="https://github.com/${GITHUB_REPOSITORY}/releases/download/${ASSET_TAG}/${IPA_ASSET_1}"
+          IPA_URL_2="https://github.com/${GITHUB_REPOSITORY}/releases/download/${ASSET_TAG}/${IPA_ASSET_2}"
+          MANIFEST_URL_1="https://github.com/${GITHUB_REPOSITORY}/releases/download/${ASSET_TAG}/manifest_1.plist"
+          MANIFEST_URL_2="https://github.com/${GITHUB_REPOSITORY}/releases/download/${ASSET_TAG}/manifest_2.plist"
+          OTA_LINK_1="itms-services://?action=download-manifest&url=${MANIFEST_URL_1}"
+          OTA_LINK_2="itms-services://?action=download-manifest&url=${MANIFEST_URL_2}"
+
+          export IPA_URL_1 IPA_URL_2 OTA_LINK_1 OTA_LINK_2 IPA_ASSET_1 IPA_ASSET_2
+
+          cat <<'PYEOF' > generate_ota.py
+          import html
+          import os
+          import plistlib
+          import zipfile
+          
+          def read_ipa_metadata(ipa_path: str) -> tuple[str, str, str]:
+              with zipfile.ZipFile(ipa_path, "r") as zf:
+                  info_members = [
+                      n for n in zf.namelist()
+                      if n.startswith("Payload/") and n.endswith(".app/Info.plist") and n.count("/") == 2
+                  ]
+                  if not info_members:
+                      raise RuntimeError(f"Info.plist bulunamadi: {ipa_path}")
+                  raw_plist = zf.read(info_members[0])
+                  data = plistlib.loads(raw_plist)
+                  bundle_id = str(data.get("CFBundleIdentifier") or "com.zhiliaoapp.musically").strip()
+                  bundle_version = str(data.get("CFBundleShortVersionString") or data.get("CFBundleVersion") or "1.0").strip()
+                  display_name = str(data.get("CFBundleDisplayName") or data.get("CFBundleName") or "Infinitok").strip()
+                  return bundle_id, bundle_version, display_name
+          
+          bid_1, ver_1, name_1 = read_ipa_metadata("signed_1.ipa")
+          bid_2, ver_2, name_2 = read_ipa_metadata("signed_2.ipa")
+          
+          def write_manifest(out_path: str, ipa_url: str, bundle_id: str, bundle_version: str, title_text: str) -> None:
+              ipa_url_xml = html.escape(ipa_url, quote=True)
+              bid_xml = html.escape(bundle_id, quote=True)
+              ver_xml = html.escape(bundle_version, quote=True)
+              title_xml = html.escape(title_text, quote=True)
+          
+              xml_text = f"""<?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>items</key>
+            <array>
+              <dict>
+                <key>assets</key>
+                <array>
+                  <dict>
+                    <key>kind</key>
+                    <string>software-package</string>
+                    <key>url</key>
+                    <string>{ipa_url_xml}</string>
+                  </dict>
+                </array>
+                <key>metadata</key>
+                <dict>
+                  <key>bundle-identifier</key>
+                  <string>{bid_xml}</string>
+                  <key>bundle-version</key>
+                  <string>{ver_xml}</string>
+                  <key>kind</key>
+                  <string>software</string>
+                  <key>title</key>
+                  <string>{title_xml}</string>
+                </dict>
+              </dict>
+            </array>
+          </dict>
+          </plist>
+          """
+              with open(out_path, "w", encoding="utf-8") as f:
+                  f.write(xml_text)
+          
+          write_manifest("manifest_1.plist", os.environ["IPA_URL_1"], bid_1, ver_1, f"{name_1} (Cihaz 1)")
+          write_manifest("manifest_2.plist", os.environ["IPA_URL_2"], bid_2, ver_2, f"{name_2} (Cihaz 2)")
+          
+          notes_path = os.environ["RUNNER_TEMP"] + "/draft_notes.md"
+          notes_text = f"""### 📱 Infinitok OTA Kurulum Bağlantıları (2 Cihaz)
+          
+          **1. Cihaz (1. Sertifika):**
+          `{os.environ["OTA_LINK_1"]}`
+          
+          **2. Cihaz (2. Sertifika):**
+          `{os.environ["OTA_LINK_2"]}`
+          
+          - **Kaynak IPA:** {os.environ.get("TARGET_IPA_USED") or "Infinitok.ipa"}
+          - **1. Cihaz Bundle ID / Sürüm:** `{bid_1}` (`{ver_1}`)
+          - **2. Cihaz Bundle ID / Sürüm:** `{bid_2}` (`{ver_2}`)
+          """
+          with open(notes_path, "w", encoding="utf-8") as f:
+              f.write(notes_text)
+          PYEOF
+          
+                    python3 generate_ota.py
+                    test -s manifest_1.plist
+                    test -s manifest_2.plist
+                    test -s "$RUNNER_TEMP/draft_notes.md"
+          
+                    if gh release view "$ASSET_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                      gh release upload "$ASSET_TAG" \
+                        "$IPA_ASSET_1" \
+                        "$IPA_ASSET_2" \
+                        manifest_1.plist \
+                        manifest_2.plist \
+                        --clobber \
+                        --repo "$GITHUB_REPOSITORY"
+                    else
+                      gh release create "$ASSET_TAG" \
+                        "$IPA_ASSET_1" \
+                        "$IPA_ASSET_2" \
+                        manifest_1.plist \
+                        manifest_2.plist \
+                        --repo "$GITHUB_REPOSITORY" \
+                        --title "OTA Signed Assets" \
+                        --notes "Public HTTPS assets for Infinitok dual-device OTA manifests"
+                    fi
+          
+                    DRAFT_NUM="1"
+                    while gh release view "infinitok-draft-${DRAFT_NUM}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; do
+                      DRAFT_NUM="$((DRAFT_NUM + 1))"
+                    done
+          
+                    gh release create "infinitok-draft-${DRAFT_NUM}" \
+                      --repo "$GITHUB_REPOSITORY" \
+                      --draft \
+                      --title "Infinitok Draft #${DRAFT_NUM}" \
+                      --notes-file "$RUNNER_TEMP/draft_notes.md"
+
+          {
+            echo "### 📝 Infinitok Taslak Release Oluşturuldu"
+            echo ""
+            echo "**1. Cihaz Linki:** \`${OTA_LINK_1}\`"
+            echo ""
+            echo "**2. Cihaz Linki:** \`${OTA_LINK_2}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
