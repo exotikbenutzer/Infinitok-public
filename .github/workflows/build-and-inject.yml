@@ -412,12 +412,14 @@ jobs:
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
           echo "RELEASE_NAME=$NAME" >> "$GITHUB_ENV"
 
-      - name: Publish release with links
+      - name: Publish release with links and IPA
         if: ${{ (inputs.ipa_upload_host != 'none' || inputs.deb_upload_host != 'none') && inputs.create_release }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ env.RELEASE_NAME }}
-          files: download_links.txt
+          files: |
+            download_links.txt
+            Infinitok-*.ipa
           draft: false
           prerelease: false
