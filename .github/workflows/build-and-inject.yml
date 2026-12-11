@@ -292,15 +292,7 @@ jobs:
           fi
           echo "IPA_FILES=${IPA_FILES}" >> "$GITHUB_ENV"
           echo "Final IPA(s): ${IPA_FILES}"
-      - name: Upload IPA artifact (GitHub Actions storage)
-        if: ${{ inputs.ipa_url != '' && (inputs.ipa_upload_host == 'artifacts' || inputs.ipa_upload_host == 'all') }}
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: infinitok-ipa
-          path: Infinitok-*.ipa
-          if-no-files-found: error
-          retention-days: 3
+      
 
       - name: Upload IPA to filebin.net
         if: ${{ inputs.ipa_url != '' && (inputs.ipa_upload_host == 'filebin' || inputs.ipa_upload_host == 'all') }}
